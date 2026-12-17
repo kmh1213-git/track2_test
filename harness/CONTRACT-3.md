@@ -34,12 +34,12 @@
 
 「함께 영향받는 화면」 = 바꿀 코드를 함께 쓰는 다른 화면이다(예: 문제 1에서는 상품 상세의 별점 · 홈의 종류 메뉴).
 
-- 원인:
-- 추천 방법과 이유:
-- 수정 파일(이 파일만 수정 스킬이 고친다 — 경로만):
-- 건드리지 않을 파일:
-- 함께 영향받는 화면:
-- 영향 요약(한 문장 — 기능마다의 근거는 아래 「영향 범위」 표):
+- 원인: 서로 다른 원인 둘이 같은 함수 `reservations/views.py:reservation_new`에 있다. ① 휴무 요일 판정(`reservations/views.py:51`)이 `pickup_date.strftime("%w")`(0=일요일 … 6=토요일)를 `setting.closed_weekday`(0=월요일 … 6=일요일, `reservations/models.py:14`)와 비교한다. 요일 숫자 체계가 달라 하루 어긋난다: 월요일은 1이라 휴무 0과 달라 받아지고, 일요일은 0이라 휴무 0과 같아 「월요일 휴무」로 거절된다(안내 문구는 `WEEKDAYS[setting.closed_weekday]`라 늘 「월요일」). ② 하루 한도의 기존 합계(`reservations/views.py:65-68`)가 `pickup_at=pickup_at`(같은 시각만)으로 거른다. 픽업 시각이 다른 같은 날 예약은 더하지 않아 시각만 바꾸면 한도를 넘게 받아진다.
+- 추천 방법과 이유: 방법 A(추천) — `reservations/views.py` 한 파일에서 ① 비교를 `pickup_date.weekday()`(0=월요일)로 바꾸고 ② 기존 합계 필터를 「픽업 날짜 하루 범위(서울 시각 자정~다음 날 자정)」로 바꾼다. 안내 문구 · 우선순위 · 숫자 · 저장은 그대로라 제약 1~3을 지키고, 바꾸는 파일이 하나다. 방법 B — 같은 일을 `reservations/models.py`에 메서드(`PickupSetting.is_closed_on` · 날짜별 합계 질의)로 옮겨 뷰가 부르게 한다. 파일이 둘이 되고 모델은 `status.py`와 함께 쓰는 곳이라 영향이 넓어 추천하지 않는다.
+- 수정 파일(이 파일만 수정 스킬이 고친다 — 경로만): reservations/views.py
+- 건드리지 않을 파일: reservations/models.py · reservations/status.py · reservations/urls.py · reservations/seeding.py · templates/reservations/new.html · templates/reservations/_status.html · templates/reservations/done.html · bakery/settings.py · catalog/ 전체 · reservations/tests/ 의 제공 도구
+- 함께 영향받는 화면: 없다. `reservation_new`는 `/reservations/new/` 한 주소만 처리하고(`reservations/urls.py:8`), 예약 현황 표(`reservations/status.py:daily_status`)는 판단 코드를 공유하지 않고 읽기만 한다. 다만 같은 화면의 접수 결과(예약 완료 · 규칙별 거절 안내 · 알림 저장)는 이 함수 안에서 함께 돈다.
+- 영향 요약(한 문장 — 기능마다의 근거는 아래 「영향 범위」 표): 파일 1개(`reservations/views.py`)를 바꾸면 픽업 예약 화면의 휴무 요일 판정과 하루 한도 판정이 영향을 받는다(같은 함수의 영업시간 · 2시간 · 7일 · 수량 · 우선순위 · 저장은 그대로여야 한다).
 - 자세한 분석: `notes/analysis-3.md`
 
 ## 지킬 기능 (회귀 테스트: 고치기 전후 모두 통과)
@@ -50,20 +50,20 @@
 
 | 번호 | 지킬 기능 (사람이 읽는 이름) | 결정 테이블 행 | 규칙으로 정한 결과 (근거) |
 |---|---|---|---|
-| OK | 규칙을 모두 지킨 예약은 받고, 예약 1건과 매장 알림 1건을 저장한다 | | |
-| RP2 | 픽업 시각은 영업시간 안, 마감 30분 전까지만 받는다 | | |
-| RP3 | 픽업은 지금부터 2시간 뒤부터 받는다 | | |
-| RP4 | 픽업 날짜는 오늘부터 7일 이내만 받는다 | | |
-| RP5 | 한 번에 1~10개만 받는다 | | |
-| RP6 | 같은 시각에 몰린 예약이 하루 한도를 넘으면 남은 수량을 안내하고 거절한다 | | |
-| PRIO | 여러 규칙을 함께 어기면 우선순위가 가장 높은 안내 하나만 보인다 | | |
+| OK | 규칙을 모두 지킨 예약은 받고, 예약 1건과 매장 알림 1건을 저장한다 | E1 | 12-02(수) 11:00, 2개 → 「예약 완료: 확인 번호 P00001」 · 예약 1건 · 알림 1건 (제약 2) |
+| RP2 | 픽업 시각은 영업시간 안, 마감 30분 전까지만 받는다 | E4 | 08:00 · 19:30 → 예약 완료 / 07:59 · 19:31 → 「픽업 시각은 08:00~19:30 사이여야 합니다.」 거절 · 저장 0건 (RP2) |
+| RP3 | 픽업은 지금부터 2시간 뒤부터 받는다 | E5 | 지금 14:00: 16:00 → 예약 완료 / 15:59 → 「픽업은 지금부터 2시간 뒤부터 예약할 수 있습니다.」 거절 (RP3) |
+| RP4 | 픽업 날짜는 오늘부터 7일 이내만 받는다 | E6 | 12-08(7일째) → 예약 완료 / 12-09 · 11-30(어제) → 「픽업은 오늘부터 7일 이내로만 예약할 수 있습니다.」 거절 (RP4) |
+| RP5 | 한 번에 1~10개만 받는다 | E7 | 1개 · 10개 → 예약 완료 / 0개 · 11개 → 「한 번에 1~10개까지 예약할 수 있습니다.」 거절 (RP5) |
+| RP6 | 같은 시각에 몰린 예약이 하루 한도를 넘으면 남은 수량을 안내하고 거절한다 | E8 · E9 | 한도 12, 11:00에 10개 있을 때 같은 11:00에 3개 → 「선택한 날의 예약 가능 수량을 넘었습니다(남은 수량 2개).」 거절 / 2개 → 예약 완료 (RP6) |
+| PRIO | 여러 규칙을 함께 어기면 우선순위가 가장 높은 안내 하나만 보인다 | 제약 1 | 수량+날짜+시각 위반 → 수량 안내 / 날짜+시각 위반 → 날짜 안내 / 영업시간+2시간 위반 → 영업시간 안내 / 2시간+한도 위반 → 2시간 안내 (제약 1, 휴무가 낀 조합은 C1이 고쳐진 뒤의 일이라 뺐다) |
 
 ## 재현 테스트 (1단계의 문제를 재현: 고치기 전에는 실패가 정상, 고친 뒤 통과)
 
 | 번호 | 문제 (한 줄) | 통과 조건 |
 |---|---|---|
-| C1 | 휴무 요일에는 거절하고, 휴무가 아닌 요일에는 받는다 | 본점(월요일 휴무): 월요일 픽업은 「선택한 날(월요일)은 본점 휴무일입니다.」로 거절하고 저장 0건, 일요일 픽업은 예약 완료 |
-| C2 | 하루 한도는 시각이 달라도 그날 합계로 센다 | 한도 12개, 같은 날 11:00에 10개가 이미 있을 때: 12:00에 3개는 「남은 수량 2개」 안내로 거절, 12:00에 2개는 예약 완료 |
+| C1 | 휴무 요일에는 거절하고, 휴무가 아닌 요일에는 받는다 | 본점(월요일 휴무): 월요일 픽업은 「선택한 날(월요일)은 본점 휴무일입니다.」로 거절하고 저장 0건, 일요일 · 화요일 픽업은 예약 완료 |
+| C2 | 하루 한도는 시각이 달라도 그날 합계로 센다 | 한도 12개, 같은 날 11:00에 10개가 이미 있을 때: 12:00에 3개는 「남은 수량 2개」 안내로 거절, 12:00에 2개는 예약 완료, 다른 날의 예약은 세지 않는다 |
 
 - C1 · C2는 지금 틀린 **알려진 버그**다. 지금 화면의 결과(월요일 예약 완료 · 한도를 넘긴 예약 완료)를 정답으로 옮겨 적지 않는다.
 
@@ -77,7 +77,11 @@
 
 | 바꿀 코드 (파일:함수) | 영향을 받는 기능 (어느 화면의 무엇) | 근거 (쓰는 곳 파일:줄) | 실행하는 테스트 |
 |---|---|---|---|
-| | | | |
+| reservations/views.py:reservation_new — 휴무 요일 비교(51행) | 픽업 예약에서 휴무 요일은 거절하고 휴무가 아닌 요일은 받는 부분(C1) | `reservations/urls.py:8` → `reservations/views.py:51-52`; 휴무 요일 값은 `reservations/models.py:14` | C1 (test_c1_closed_weekday_rejects_and_other_days_accepted) |
+| reservations/views.py:reservation_new — 하루 합계(63-70행) | 같은 날 다른 시각 예약을 더해 하루 한도를 넘으면 남은 수량을 안내하는 부분(C2 · RP6) | `reservations/views.py:65-70`; 한도 값 `reservations/models.py:21-29` · `bakery/settings.py:76` | C2 (test_c2_daily_limit_sums_all_times) · RP6 (test_rp6_same_time_over_limit_rejected) |
+| reservations/views.py:reservation_new — 규칙 판단의 이어진 분기(47-70행) | 수량 · 날짜 범위 · 영업시간 · 2시간 규칙과 우선순위 안내(RP5 · RP4 · RP2 · RP3 · PRIO) | `reservations/views.py:47-61` 같은 if/elif 사슬 — 휴무 분기를 바꾸면 이어지는 분기 순서가 걸린다 | RP5 (test_rp5_quantity_one_to_ten) · RP4 (test_rp4_within_seven_days) · RP2 (test_rp2_business_hours_until_30_min_before_close) · RP3 (test_rp3_two_hours_ahead) · PRIO (test_prio_highest_priority_message_only) |
+| reservations/views.py:reservation_new — 저장과 알림(78-84행) | 규칙을 지킨 예약 1건과 매장 알림 1건 저장, 거절은 저장 0건(OK) | `reservations/views.py:72-84` | OK (test_ok_valid_reservation_saves_one_reservation_and_one_notification) · 거절은 저장 0건을 RP2 · RP3 · RP4 · RP5 · RP6 · C1 · C2 테스트가 함께 확인 |
+| reservations/views.py:reservation_new — 결과 화면 | 같은 화면 아래 예약 현황 표의 합계와 「한도 초과」 표시(새 기능) | `reservations/views.py:74,84` → `reservations/status.py:15-40` (저장된 예약을 읽어 보여 줄 뿐 판단을 공유하지 않는다) | 없음 — 예약 현황 표는 이 수정이 코드를 공유하지 않는 읽기 전용 화면이라 이번 테스트 범위 밖이다(지킬 기능 표에 번호가 없다. 사람이 판단할 것으로 보고) |
 
 ## 비교표 — 규칙으로 계산한 값과 지금 코드가 낸 값 (3단계에 테스트를 돌린 뒤 Claude가 채운다)
 
